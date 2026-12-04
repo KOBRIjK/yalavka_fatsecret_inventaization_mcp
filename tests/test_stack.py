@@ -98,6 +98,8 @@ async def smoke():
                 await session.initialize()
                 names = {t.name for t in (await session.list_tools()).tools}
                 assert required in names, (host, names)
+                if host == 'fatsecret':
+                    assert {'get_weights', 'update_weight'} <= names, (host, names)
                 if read_tool:
                     result = await session.call_tool(read_tool, {})
                     assert not result.isError, host
