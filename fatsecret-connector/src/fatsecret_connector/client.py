@@ -44,6 +44,10 @@ class FatSecretClient:
                 raise RuntimeError('FatSecret authorization is missing. Authorize the account first.')
             token = json.loads(self.settings.token_file.read_text(encoding='utf-8'))
         s = self.session(token)
+        write_hint = ''
+        if method != 'GET':
+            read_tool = 'get_weights' if path == 'weight/v1' else 'get_diary'
+            write_hint = f'. Write outcome may be unknown; read {read_tool} for the same date before retrying.'
         try:
             # No retry: a failed POST or DELETE may already have changed the diary.
             parameters = {**params, 'format': 'json'}
@@ -54,15 +58,15 @@ class FatSecretClient:
             else:
                 response = s.get(BASE + path, params=parameters, timeout=30)
             if response.status_code >= 400:
-                raise RuntimeError(f'FatSecret HTTP {response.status_code}; check API permissions and authorization')
+                raise RuntimeError(f'FatSecret HTTP {response.status_code}; check API permissions and authorization{write_hint}')
             try:
                 payload = response.json()
             except ValueError:
-                raise RuntimeError('FatSecret returned a non-JSON response') from None
+                raise RuntimeError(f'FatSecret returned a non-JSON response{write_hint}') from None
             if 'error' in payload:
-                raise RuntimeError(f"FatSecret API error {payload['error'].get('code', 'unknown')}; consult official error codes")
+                raise RuntimeError(f"FatSecret API error {payload['error'].get('code', 'unknown')}; consult official error codes{write_hint}")
             return payload
         except requests.RequestException:
-            raise RuntimeError('FatSecret connection failed. For writes, read diary before retrying: outcome may be unknown.') from None
+            raise RuntimeError(f'FatSecret connection failed{write_hint}') from None
         finally:
             s.close()

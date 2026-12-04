@@ -3,11 +3,13 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs
 
 import requests
 
 from fatsecret_connector.client import FatSecretClient, days
 from fatsecret_connector.config import Settings
+from fatsecret_connector.tools.weight import WeightTools
 
 
 class ClientTests(unittest.TestCase):
@@ -48,6 +50,44 @@ class ClientTests(unittest.TestCase):
             session.get.assert_not_called()
             session.close.assert_called_once()
             self.assertNotIn('private-signed-url', str(error.exception))
+
+    def test_weight_write_uses_post_body_and_header_signature(self):
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"success": {"value": "1"}}'
+        with patch('requests.sessions.Session.send', return_value=response) as send:
+            result = WeightTools(self.client).update_weight('1970-01-02', 75.5,
+                                                            comment='Morning')
+        self.assertEqual(result, {'success': {'value': '1'}})
+        send.assert_called_once()
+        request = send.call_args.args[0]
+        self.assertEqual(request.method, 'POST')
+        self.assertEqual(request.url, 'https://platform.fatsecret.com/rest/weight/v1')
+        body = request.body.decode('utf-8') if isinstance(request.body, bytes) else request.body
+        self.assertEqual(parse_qs(body), {
+            'date': ['1'], 'current_weight_kg': ['75.5'],
+            'comment': ['Morning'], 'format': ['json'],
+        })
+        self.assertIn(b'oauth_token="test-token"', request.headers['Authorization'])
+
+    def test_weight_failures_are_safe_and_never_retried(self):
+        for failure in ('timeout', 'http', 'json', 'api'):
+            with self.subTest(failure=failure), patch.object(self.client, 'session') as factory:
+                session = factory.return_value
+                response = Mock(status_code=503 if failure == 'http' else 200)
+                response.json.return_value = {'error': {'code': '205', 'message': 'private-secret'}}
+                if failure == 'json':
+                    response.json.side_effect = ValueError('private-secret')
+                session.post.return_value = response
+                if failure == 'timeout':
+                    session.post.side_effect = requests.Timeout('private-signed-url')
+                with self.assertRaisesRegex(RuntimeError, 'get_weights') as error:
+                    WeightTools(self.client).update_weight('1970-01-02', 75.5)
+                self.assertIn('outcome may be unknown', str(error.exception))
+                self.assertNotIn('private-', str(error.exception))
+                session.post.assert_called_once()
+                session.get.assert_not_called()
+                session.close.assert_called_once()
 
     def test_error_responses_close_session_without_exposing_body(self):
         for status, payload, json_error in (
