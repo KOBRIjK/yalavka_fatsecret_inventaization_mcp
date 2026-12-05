@@ -47,6 +47,18 @@ services:
     ports: ['127.0.0.1:8002:8002']
     volumes: [pantry_backups:/backups]
 
+  meals:
+    <<: *app
+    command: [python, /app/meals/server.py]
+    depends_on:
+      pantry:
+        condition: service_healthy
+    environment:
+      <<: *database
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: '8003'
+    ports: ['127.0.0.1:8003:8003']
+
   fatsecret:
     <<: *app
     depends_on:
@@ -83,6 +95,8 @@ services:
     profiles: [tools]
     environment: *database
     depends_on:
+      meals:
+        condition: service_healthy
       pantry:
         condition: service_healthy
       fatsecret:
