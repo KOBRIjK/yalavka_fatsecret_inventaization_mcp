@@ -1,9 +1,11 @@
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 
 from mcp.server.fastmcp.exceptions import ToolError
 
 from fatsecret_connector.client import FatSecretClient
+from fatsecret_connector.config import Settings, WeightDefaults
 from fatsecret_connector.server import create_server
 
 
@@ -62,6 +64,26 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(args=args), self.assertRaises(ToolError):
                 await server.call_tool('update_weight', args)
         client.api.assert_not_called()
+
+    async def test_server_passes_configured_defaults_to_weight_tool(self):
+        client = Mock(spec=FatSecretClient)
+        client.api.return_value = {'success': {'value': '1'}}
+        settings = Settings('test-key', 'test-secret', Path('unused'),
+                            WeightDefaults(goal_weight_kg=72, current_height_cm=172))
+        server = create_server(client, settings=settings)
+        await server.call_tool('update_weight', {'date': '1970-01-02', 'current_weight_kg': 75.5})
+        client.api.assert_called_once_with('weight/v1', {
+            'date': 1, 'current_weight_kg': '75.5',
+            'goal_weight_kg': '72.0', 'current_height_cm': '172.0',
+        }, write=True)
+        client.api.reset_mock()
+        await server.call_tool('update_weight', {
+            'date': '1970-01-02', 'current_weight_kg': 75.5, 'goal_weight_kg': 68,
+        })
+        client.api.assert_called_once_with('weight/v1', {
+            'date': 1, 'current_weight_kg': '75.5',
+            'goal_weight_kg': '68.0', 'current_height_cm': '172.0',
+        }, write=True)
 
     async def test_servers_use_their_own_clients(self):
         first = Mock(spec=FatSecretClient)

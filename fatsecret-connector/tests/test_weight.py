@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import Mock
 
 from fatsecret_connector.client import FatSecretClient
+from fatsecret_connector.config import WeightDefaults
 from fatsecret_connector.tools.weight import WeightTools
 
 
@@ -46,6 +47,35 @@ class WeightTests(unittest.TestCase):
                          {'success': {'value': '1'}})
         self.client.api.assert_called_once_with(
             'weight/v1', {'date': 1, 'current_weight_kg': '75.5'}, write=True)
+
+    def test_saved_defaults_fill_omitted_or_null_values(self):
+        weight = WeightTools(self.client, WeightDefaults(goal_weight_kg=72, current_height_cm=172))
+        for kwargs in ({}, {'goal_weight_kg': None, 'current_height_cm': None}):
+            with self.subTest(kwargs=kwargs):
+                self.client.api.reset_mock()
+                weight.update_weight('1970-01-02', 75.5, **kwargs)
+                self.client.api.assert_called_once_with('weight/v1', {
+                    'date': 1, 'current_weight_kg': '75.5',
+                    'goal_weight_kg': '72.0', 'current_height_cm': '172.0',
+                }, write=True)
+
+    def test_explicit_values_override_defaults_for_this_call_only(self):
+        defaults = WeightDefaults(goal_weight_kg=72, current_height_cm=172)
+        weight = WeightTools(self.client, defaults)
+        weight.update_weight('1970-01-02', 75.5, goal_weight_kg=68, current_height_cm=175)
+        self.client.api.assert_called_once_with('weight/v1', {
+            'date': 1, 'current_weight_kg': '75.5',
+            'goal_weight_kg': '68', 'current_height_cm': '175',
+        }, write=True)
+        self.assertEqual(defaults.goal_weight_kg, 72)
+        self.assertEqual(defaults.current_height_cm, 172)
+
+    def test_partial_defaults_do_not_invent_missing_measurements(self):
+        weight = WeightTools(self.client, WeightDefaults(current_height_cm=172))
+        weight.update_weight('1970-01-02', 75.5)
+        self.client.api.assert_called_once_with('weight/v1', {
+            'date': 1, 'current_weight_kg': '75.5', 'current_height_cm': '172.0',
+        }, write=True)
 
     def test_first_weigh_in_includes_user_supplied_measurements_and_comment(self):
         self.weight.update_weight('1970-01-02', 75.5, comment='Утром',

@@ -85,6 +85,9 @@ def test_migration():
             # Verify JSON configuration really uses PostgreSQL, not file fallback.
             run('-c', "from yandex_lavka_mcp.config import load_config,save_config; c=load_config(); assert c.is_authenticated(); c.context['test']='persisted'; save_config(c); assert load_config().context['test']=='persisted'; from fatsecret_connector.config import load_settings; assert load_settings().consumer_key=='fixture'", env=env)
             check_lavka_import(env, test_dsn, path)
+            # Personal weight defaults persist only in this isolated test schema.
+            run('-c', "from eda_state import save_state; save_state('fatsecret_weight_defaults', {'goal_weight_kg': 72, 'current_height_cm': 172})", env=env)
+            run('-c', "from fatsecret_connector.config import load_settings; s=load_settings(); assert s.weight_defaults.goal_weight_kg==72; assert s.weight_defaults.current_height_cm==172", env=env)
     finally:
         with psycopg.connect(dsn, autocommit=True) as c:
             c.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema)))

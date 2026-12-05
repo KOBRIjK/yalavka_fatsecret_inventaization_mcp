@@ -7,6 +7,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from ..client import FatSecretClient, days
+from ..config import WeightDefaults
 from . import READ, UPDATE
 
 Measurement = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
@@ -19,8 +20,9 @@ def weight_day(date: str) -> int:
 
 
 class WeightTools:
-    def __init__(self, client: FatSecretClient):
+    def __init__(self, client: FatSecretClient, defaults: WeightDefaults | None = None):
         self.client = client
+        self.defaults = defaults if defaults is not None else WeightDefaults()
 
     def get_weights(self, date: str) -> dict:
         """Read weight history for the month containing explicit local date YYYY-MM-DD.
@@ -36,12 +38,18 @@ class WeightTools:
         """Record or replace weight for explicit local date YYYY-MM-DD, only on user request.
 
         Weight is in kilograms; height is in centimetres. The first weigh-in requires
-        goal_weight_kg and current_height_cm: ask the user, never guess them. Height
+        goal_weight_kg and current_height_cm. Omitted or null values use configured
+        defaults; explicit values override them for this call without changing defaults.
+        Ask the user if required values have no configured default; never guess. Height
         can only be set on the first weigh-in; goal_weight_kg changes the profile goal.
         FatSecret restricts dates (errors 205/206); never substitute another date.
         Send ONE write without automatic retries. After any error, the result may be
         unknown: call get_weights for this date before deciding whether to retry.
         """
+        if goal_weight_kg is None:
+            goal_weight_kg = self.defaults.goal_weight_kg
+        if current_height_cm is None:
+            current_height_cm = self.defaults.current_height_cm
         params = {'date': weight_day(date)}
         for name, value in (('current_weight_kg', current_weight_kg),
                             ('goal_weight_kg', goal_weight_kg),
@@ -57,7 +65,8 @@ class WeightTools:
         return self.client.api('weight/v1', params, write=True)
 
 
-def register_tools(server: FastMCP, client: FatSecretClient):
-    tools = WeightTools(client)
+def register_tools(server: FastMCP, client: FatSecretClient,
+                   defaults: WeightDefaults | None = None):
+    tools = WeightTools(client, defaults)
     server.add_tool(tools.get_weights, annotations=READ)
     server.add_tool(tools.update_weight, annotations=UPDATE)
