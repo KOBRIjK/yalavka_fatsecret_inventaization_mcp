@@ -10,6 +10,7 @@ RUN pip install --no-cache-dir --no-deps /sources/fatsecret /sources/lavka \
     && mkdir -p /backups && chown app:app /backups
 COPY pantry-mcp/server.py pantry-mcp/migrate.py /app/pantry/
 COPY shared/eda_state.py /app/
+COPY meals-mcp/server.py /app/meals/server.py
 USER app
 CMD ["python", "/app/pantry/server.py"]
 
@@ -20,5 +21,6 @@ COPY pantry-mcp/test_server.py /tests/pantry/test_server.py
 COPY fatsecret-connector/tests /tests/fatsecret/tests
 COPY yandex-lavka-mcp/tests /tests/lavka/tests
 COPY tests/test_stack.py /tests/test_stack.py
+COPY meals-mcp/test_server.py /tests/meals/test_server.py
 USER app
 CMD ["python", "/tests/test_stack.py"]

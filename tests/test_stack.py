@@ -95,7 +95,7 @@ def test_migration():
 
 
 async def smoke():
-    for host, port, required, read_tool in [('pantry', 8002, 'receive_stock', 'pantry_status'), ('fatsecret', 8001, 'get_diary', None), ('lavka', 8000, 'checkout_preview', 'lavka_status')]:
+    for host, port, required, read_tool in [('meals', 8003, 'save_meals', 'meals_status'), ('pantry', 8002, 'receive_stock', 'pantry_status'), ('fatsecret', 8001, 'get_diary', None), ('lavka', 8000, 'checkout_preview', 'lavka_status')]:
         async with streamable_http_client(f'http://{host}:{port}/mcp') as (read, write, _):
             async with ClientSession(read, write) as session:
                 await session.initialize()
@@ -112,6 +112,7 @@ async def smoke():
 if __name__ == '__main__':
     os.environ['PYTHONPATH'] = '/app:/app/pantry'
     run('/tests/pantry/test_server.py')
+    run('-m', 'pytest', '-q', '/tests/meals/test_server.py', '-p', 'no:cacheprovider')
     test_migration()
     schema = 'startup_test_' + uuid4().hex
     dsn = os.environ['EDA_DATABASE_URL']
