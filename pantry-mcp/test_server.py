@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import json
+import hashlib
 import os
 import psycopg
 from psycopg import sql
@@ -84,6 +85,84 @@ class PantryTests(unittest.TestCase):
         self.assertEqual(backup['stock'][0]['quantity'], '0')
         self.assertEqual(len(backup['events']), 2)
 
+    def test_nutrition_portion_remaining_and_history(self):
+        nutrition = s.Nutrition(basis_quantity='100', calories_kcal='120', protein_g='8',
+                                fat_g='4', carbs_g='13', source='этикетка')
+        item = s.StockInput(name='Блюдо', quantity='500', unit='g', nutrition=nutrition)
+        first = s.receive_stock([item], 'dish', 'приготовлено')['items'][0]
+        self.assertEqual(first['remaining_nutrition']['calories_kcal'], '600.000000')
+        self.assertEqual(s.calculate_stock_nutrition(first['id'], '150')['portion_nutrition']['protein_g'], '12.000000')
+        result = s.change_stock([s.StockChange(stock_id=first['id'], action='consume', quantity='150')], 'eat', 'еда')
+        self.assertEqual(result['items'][0]['remaining_nutrition']['calories_kcal'], '420.000000')
+        self.assertEqual(result['items'][0]['nutrition'], nutrition.model_dump())
+        partial = s.Nutrition(basis_quantity='100', calories_kcal='100', source='уточнение')
+        with self.assertRaises(ValueError):
+            s.set_stock_nutrition(first['id'], partial, 1, 'stale-nutrition', 'уточнение')
+        updated = s.set_stock_nutrition(first['id'], partial, 2, 'edit', 'уточнение')
+        self.assertEqual(updated['items'][0]['revision'], 3)
+        self.assertIsNone(updated['items'][0]['remaining_nutrition']['protein_g'])
+        self.assertTrue(s.set_stock_nutrition(first['id'], partial, 2, 'edit', 'уточнение')['already_applied'])
+        with self.assertRaises(ValueError):
+            s.set_stock_nutrition(first['id'], None, 2, 'edit', 'уточнение')
+        event = s.stock_history(first['id'])['events'][0]
+        self.assertEqual(event['before_nutrition'], nutrition.model_dump())
+        self.assertEqual(event['after_nutrition'], partial.model_dump())
+        backup = json.loads(Path(s.backup_pantry()['backup']).read_text(encoding='utf-8'))
+        self.assertEqual(backup['stock'][0]['nutrition'], partial.model_dump())
+        cleared = s.set_stock_nutrition(first['id'], None, 3, 'clear', 'убрать ошибочные данные')
+        self.assertIsNone(cleared['items'][0]['remaining_nutrition'])
+        self.assertIsNone(s.calculate_stock_nutrition(first['id'], '100')['portion_nutrition'])
+
+    def test_nutrition_unknown_validation_and_concurrency(self):
+        nutrition = s.Nutrition(basis_quantity='1', calories_kcal='80', protein_g='0', source='этикетка')
+        item = s.receive_stock([s.StockInput(name='Порции', unit='pack', nutrition=nutrition)], 'packs', 'сверка')['items'][0]
+        self.assertIsNone(item['remaining_nutrition'])
+        self.assertEqual(s.calculate_stock_nutrition(item['id'], '2')['portion_nutrition']['calories_kcal'], '160.000000')
+        self.assertEqual(s.calculate_stock_nutrition(item['id'], '0')['portion_nutrition']['protein_g'], '0.000000')
+        extreme = s.Nutrition(basis_quantity='0.000001', calories_kcal='1000000000', source='тест')
+        self.assertEqual(s.scaled_nutrition(extreme.model_dump(), '1000000000')['calories_kcal'],
+                         '1000000000000000000000000.000000')
+        for field in ('basis_quantity', 'calories_kcal', 'protein_g', 'fat_g', 'carbs_g'):
+            for value in ('NaN', 'Infinity', '-1', '0.0000001', '1000000001'):
+                with self.assertRaises(ValueError):
+                    s.Nutrition(**{**nutrition.model_dump(), field: value})
+        with self.assertRaises(ValueError):
+            s.Nutrition(basis_quantity='0', source='этикетка')
+        with self.assertRaises(ValueError):
+            s.Nutrition(basis_quantity='1', source=' ')
+        def update(key):
+            try:
+                s.set_stock_nutrition(item['id'], nutrition, 1, key, 'сверка')
+                return True
+            except ValueError:
+                return False
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sum(pool.map(update, ['edit-one', 'edit-two'])), 1)
+
+    def test_upgrade_preserves_old_retry_and_data(self):
+        item = s.StockInput(name='Яйца', quantity='10', unit='pcs')
+        first = self.receive()
+        payload = {'kind': 'receive', 'items': [item.model_dump(exclude={'nutrition'})], 'reason': 'сверка'}
+        fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        with s.connect(True) as c:
+            # Simulate the schema and cached result from the previous release.
+            c.execute('ALTER TABLE stock DROP COLUMN nutrition')
+            c.execute('ALTER TABLE events DROP COLUMN before_nutrition, DROP COLUMN after_nutrition')
+            old_result = json.loads(json.dumps(first))
+            old_result['items'][0].pop('nutrition')
+            old_result['items'][0].pop('remaining_nutrition')
+            c.execute('UPDATE operations SET fingerprint=%s,result=%s', (fingerprint, json.dumps(old_result)))
+        s.initialize()
+        s.initialize()
+        self.assertTrue(self.receive()['already_applied'])
+        current = s.list_stock()['items'][0]
+        self.assertEqual(current['id'], first['items'][0]['id'])
+        self.assertEqual(current['revision'], 1)
+        self.assertIsNone(current['nutrition'])
+        self.assertEqual(len(s.stock_history()['events']), 1)
+        with self.assertRaises(ValueError):
+            s.receive_stock([item.model_copy(update={'nutrition': s.Nutrition(basis_quantity='1', source='этикетка')})], 'initial', 'сверка')
+
     def test_stdio_two_sessions_persistence(self):
         async def run():
             env = dict(os.environ, PANTRY_SCHEMA=s.SCHEMA, MCP_TRANSPORT='stdio', PYTHONIOENCODING='utf-8')
@@ -93,8 +172,9 @@ class PantryTests(unittest.TestCase):
                     init = await client.initialize()
                     self.assertIn('постоянное', init.instructions)
                     names = {t.name for t in (await client.list_tools()).tools}
-                    self.assertEqual(len(names), 6)
-                    result = await client.call_tool('receive_stock', {'items': [{'name': 'Молоко', 'quantity': '1000', 'unit': 'ml'}], 'operation_key': 'lavka:order:test', 'reason': 'получено'})
+                    self.assertEqual(len(names), 8)
+                    self.assertTrue({'set_stock_nutrition', 'calculate_stock_nutrition'} <= names)
+                    result = await client.call_tool('receive_stock', {'items': [{'name': 'Молоко', 'quantity': '1000', 'unit': 'ml', 'nutrition': {'basis_quantity': '100', 'calories_kcal': '60', 'source': 'этикетка'}}], 'operation_key': 'lavka:order:test', 'reason': 'получено'})
                     self.assertFalse(result.isError)
                     error = await client.call_tool('change_stock', {'changes': [{'stock_id': 'missing', 'action': 'consume', 'quantity': '1'}], 'operation_key': 'invalid', 'reason': 'еда'})
                     self.assertTrue(error.isError)
@@ -105,6 +185,10 @@ class PantryTests(unittest.TestCase):
                     result = await client.call_tool('list_stock', {'query': 'МОЛОКО'})
                     data = json.loads(next(x.text for x in result.content if x.type == 'text'))
                     self.assertEqual(data['items'][0]['quantity'], '1000')
+                    self.assertEqual(data['items'][0]['remaining_nutrition']['calories_kcal'], '600.000000')
+                    result = await client.call_tool('calculate_stock_nutrition', {'stock_id': data['items'][0]['id'], 'quantity': '250'})
+                    portion = json.loads(next(x.text for x in result.content if x.type == 'text'))
+                    self.assertEqual(portion['portion_nutrition']['calories_kcal'], '150.000000')
         asyncio.run(run())
 
 
